@@ -1,0 +1,49 @@
+name: Tests and Compose smoke
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: social_test
+          POSTGRES_USER: social_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U social_test -d social_test"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: python scripts/init_env.py
+      - run: ruff check . && ruff format --check .
+      - run: pytest -q
+      - name: PostgreSQL and migrations
+        env:
+          DATABASE_URL: postgresql+psycopg://social_test@localhost:5432/social_test
+          TEST_DATABASE_URL: postgresql+psycopg://social_test@localhost:5432/social_test
+        run: |
+          alembic upgrade head
+          alembic check
+          pytest -q
+          alembic downgrade base
+          alembic upgrade head
+      - name: Docker build and real HTTP
+        run: |
+          docker compose up --build --wait --wait-timeout 180
+          python scripts/smoke.py
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Stop containers
+        if: always()
+        run: docker compose down
